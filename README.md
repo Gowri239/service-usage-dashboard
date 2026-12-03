@@ -1,48 +1,197 @@
 ﻿# Service Usage Dashboard
 
-A small full-stack operations dashboard built with React, TypeScript, Tailwind CSS, Express, Recharts, and Vitest. The original `service-usage.json` at the repository root is the read-only source of truth.
+A full-stack operations dashboard built with **React, TypeScript, Tailwind CSS, Node.js, Express, Recharts, and Vitest**.
 
-## Run locally
+The dashboard helps operations teams monitor service usage, identify performance issues, track errors, and understand data-quality problems across eight services over 30 days.
 
-Requirements: Node.js 20+ and npm.
+The original `service-usage.json` file is maintained as a read-only source of truth.
+
+## Features
+
+- **Key Performance Indicators:** Monitor total requests, overall error rate, and highest observed p95 latency.
+- **Service Filtering:** Filter dashboard metrics and visualizations by service.
+- **Usage Trends:** Visualize daily request and error trends.
+- **Service Performance:** Compare requests, errors, error rates, latency, and costs across services.
+- **Operational Insights:** Highlight services showing increasing errors and latency.
+- **Data Quality Monitoring:** Identify duplicate records, inconsistent service labels, missing latency values, and negative costs.
+- **Responsive Design:** Access the dashboard across desktop, tablet, and mobile screens.
+
+## Tech Stack
+
+| Layer       | Technology        |
+| ----------- | ----------------- |
+| Frontend    | React, TypeScript |
+| Styling     | Tailwind CSS      |
+| Build Tool  | Vite              |
+| Backend     | Node.js, Express  |
+| Charts      | Recharts          |
+| Testing     | Vitest            |
+| Data Source | JSON              |
+
+## Project Structure
+
+```text
+service-usage-dashboard/
+├── client/
+│   └── src/
+│       ├── api/
+│       ├── components/
+│       ├── App.tsx
+│       ├── main.tsx
+│       └── types.ts
+├── server/
+│   └── src/
+│       ├── data/
+│       ├── routes/
+│       ├── services/
+│       ├── index.ts
+│       └── types.ts
+├── service-usage.json
+├── package.json
+├── README.md
+└── .gitignore
+```
+
+- `client/` – React frontend and dashboard components.
+- `server/` – Express API, data loading, processing, and tests.
+- `service-usage.json` – Original read-only dataset.
+
+## Getting Started
+
+### Prerequisites
+
+- Node.js 20 or later
+- npm
+
+### Installation
+
+Clone the repository:
+
+```bash
+git clone https://github.com/Gowri239/service-usage-dashboard.git
+
+cd service-usage-dashboard
+```
+
+Install dependencies:
 
 ```bash
 npm install
+```
+
+### Run the application
+
+Start the frontend and backend together using a single command:
+
+```bash
 npm run dev
 ```
 
-Open the Vite URL shown in the terminal (normally `http://localhost:5173`). The root dev script starts the client and API together; Vite proxies `/api` requests to Express on port 3001. The API reads `service-usage.json` relative to the project root.
+Open the Vite URL displayed in the terminal, normally:
 
-Other commands:
+`http://localhost:5173`
+
+The root development script starts both applications. Vite proxies `/api` requests to the Express server running on port 3001.
+
+The backend reads `service-usage.json` directly from the project root.
+
+## Available Commands
+
+| Command         | Description                               |
+| --------------- | ----------------------------------------- |
+| `npm install`   | Install project dependencies              |
+| `npm run dev`   | Start frontend and backend                |
+| `npm test`      | Run Vitest tests                          |
+| `npm run build` | Build frontend and backend for production |
+
+## API Documentation
+
+| Method | Endpoint              | Description                      |
+| ------ | --------------------- | -------------------------------- |
+| GET    | `/api/health`         | API health check                 |
+| GET    | `/api/usage`          | Retrieve original usage records  |
+| GET    | `/api/usage/summary`  | Retrieve usage summary and KPIs  |
+| GET    | `/api/usage/trends`   | Retrieve daily usage trends      |
+| GET    | `/api/usage/services` | Retrieve service-wise aggregates |
+| GET    | `/api/usage/quality`  | Retrieve data-quality warnings   |
+| GET    | `/api/usage/insights` | Retrieve operational insights    |
+
+The usage endpoints support an optional `service` query parameter for filtering by the exact raw service label.
+
+Example:
+
+```text
+/api/usage/summary?service=search
+/api/usage/trends?service=search
+/api/usage/services?service=search
+/api/usage/insights?service=search
+```
+
+### API Response and Calculation Details
+
+- `/api/usage` returns original parsed records with 1-based `sourceRecord` references, date range, and raw service labels.
+- `/api/usage/summary` returns request, error, and cost totals, along with the highest observed non-null p95 value and its service, date, and source reference.
+- `/api/usage/trends` returns daily requests, errors, error rate, cost, and maximum observed p95 for a selected service.
+- `/api/usage/services` returns service aggregates, including requests, errors, error rate, maximum observed p95, cost, and regions.
+- `/api/usage/quality` returns detected data-quality issues and affected source record references.
+- `/api/usage/insights` reports observed changes between the first and last seven dates for a selected service. Without a filter, it reports the search service trend.
+
+## Data Processing and Quality Handling
+
+The dataset contains imperfect records. The application identifies and handles these issues without modifying the original source file.
+
+### Data Quality Issues
+
+| Issue                             | Handling                                                                         |
+| --------------------------------- | -------------------------------------------------------------------------------- |
+| Duplicate records                 | Identified and flagged using exact record matching                               |
+| Inconsistent service labels       | Original labels are preserved without automatic correction                       |
+| Missing p95 latency               | Null values remain unknown and are excluded from latency maxima                  |
+| Negative costs                    | Preserved in recorded totals and excluded from separately labeled validated cost |
+| Missing service/date combinations | Represented as missing data, not zero usage                                      |
+
+### Calculation Policies
+
+- **Raw totals:** Include every source record, including duplicate records and negative costs.
+- **Adjusted totals:** Count each exact duplicate record once. Original records remain available.
+- **Validated cost:** Excludes negative-cost records and is displayed separately from recorded cost.
+- **Error rate:** Calculated as aggregate errors divided by aggregate requests.
+- **p95 latency:** The dashboard uses the highest observed non-null p95 value. It does not average p95 values across services.
+- **Missing data:** Missing service/date combinations remain null and are never automatically filled with zero.
+- **Service labels:** `Payments-API` remains separate from `payments-api`. The application does not infer or automatically reassign suspicious records.
+- **Operational insights:** Search service trends compare averages across the first and last seven observed dates. These insights indicate potential issues for investigation, not their underlying cause.
+
+## Testing
+
+Vitest is used to test data processing, calculations, and data-quality handling.
+
+The test coverage includes:
+
+- Raw and adjusted usage calculations.
+- Validated cost calculations.
+- Exact raw service-label preservation.
+- Missing service/date handling.
+- p95 aggregation rules.
+- Data-quality issue detection and source references.
+- Date validation.
+- Operational insight calculations.
+
+Run the tests using:
 
 ```bash
 npm test
-npm run build
 ```
 
-## API
+## Future Improvements
 
-- `GET /api/health` — health check.
-- `GET /api/usage` — original parsed records with 1-based `sourceRecord` references, date range, and raw service labels.
-- `GET /api/usage/summary?service=<exact-label>` — request/error/cost totals and highest observed non-null p95 with service, date, and source reference. Raw totals are primary; `adjusted` removes exact duplicate rows once, and `validatedCostUsd` excludes negative-cost rows.
-- `GET /api/usage/trends?service=<exact-label>` — daily requests, errors, error rate, cost, and (only for one selected service) maximum observed p95. Missing service/date combinations have null metrics and `recordCount: 0`; they are never filled with zero.
-- `GET /api/usage/services?service=<exact-label>` — service aggregates including requests, errors, error rate, maximum observed p95, cost, and regions.
-- `GET /api/usage/quality` — detected source-data warnings and affected 1-based record references.
-- `GET /api/usage/insights?service=<exact-label>` — observed change between the first and last seven dates for the selected service; without a filter, reports the search service trend.
+With additional development time, the dashboard could be extended with:
 
-Service filters match exact raw labels. `Payments-API` remains distinct from `payments-api`; the application does not infer that it belongs to another service.
+- Date-range filtering.
+- Search functionality.
+- More interactive chart visualizations.
+- Frontend bundle optimization through code splitting.
+- Additional API integration tests.
 
-## Calculation and data-quality policy
+---
 
-- The source file is only read. Each array entry receives a 1-based reference in API output; the source rows and labels are not rewritten.
-- Raw totals include every record, including exact duplicates and negative costs. The dashboard KPIs and table use these recorded values.
-- `adjusted` totals count each exact duplicate row once. The original rows remain available, and duplicate issue warnings list their record references.
-- Recorded cost retains negative values. `validatedCostUsd` is a separately labeled figure that excludes negative-cost rows; the recorded raw cost is still available.
-- Null p95 values remain unknown and are excluded from latency maxima. No p95 value is averaged across services. The latency KPI identifies the single highest observed non-null value, service, date, and source record.
-- Missing service/date combinations stay missing. For a filtered service, trend points on missing dates have null metrics rather than zero usage.
-- Error rate is aggregate errors divided by aggregate requests. The search insight compares averages over its first and last seven observed dates and is a signal for investigation, not a causal diagnosis.
-
-## Tests
-
-Vitest covers raw and adjusted calculations, validated costs, exact raw service labels, missing-date handling, p95 aggregation rules, quality issue references, date validation, and insight calculations.
-
+**Built as a Full-Stack Engineer take-home assignment.**
