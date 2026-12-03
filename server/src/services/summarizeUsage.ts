@@ -1,4 +1,5 @@
 import type { SourceRecord, Totals } from '../types.js';
+import { isValidDate } from '../data/loadUsage.js';
 
 export function sumTotals(records: SourceRecord[]): Totals {
   const requests = records.reduce((total, row) => total + row.requests, 0);
@@ -8,15 +9,16 @@ export function sumTotals(records: SourceRecord[]): Totals {
 }
 
 export function getSummary(records: SourceRecord[]) {
-  const raw = sumTotals(records);
+  const validRecords = records.filter((row) => isValidDate(row.date));
+  const raw = sumTotals(validRecords);
   const seen = new Set<string>();
-  const uniqueRows = records.filter((row) => {
+  const uniqueRows = validRecords.filter((row) => {
     const key = JSON.stringify([row.date, row.service, row.region, row.requests, row.errors, row.p95_ms, row.cost_usd]);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
-  const highestP95 = records
+  const highestP95 = validRecords
     .filter((row) => row.p95_ms !== null)
     .reduce<null | { value: number; service: string; date: string; sourceRecord: number }>((highest, row) => (
       !highest || row.p95_ms! > highest.value
@@ -29,7 +31,7 @@ export function getSummary(records: SourceRecord[]) {
       ...sumTotals(uniqueRows),
       policy: 'Exact duplicate rows counted once; negative costs remain included in cost.',
     },
-    validatedCostUsd: records.filter((row) => row.cost_usd >= 0)
+    validatedCostUsd: validRecords.filter((row) => row.cost_usd >= 0)
       .reduce((cents, row) => cents + Math.round(row.cost_usd * 100), 0) / 100,
     validatedCostPolicy: 'Excludes rows with negative cost; raw cost remains separately available.',
     highestP95,
@@ -38,7 +40,9 @@ export function getSummary(records: SourceRecord[]) {
 
 export function getServiceRows(records: SourceRecord[]) {
   const grouped = new Map<string, SourceRecord[]>();
-  for (const row of records) grouped.set(row.service, [...(grouped.get(row.service) ?? []), row]);
+  for (const row of records.filter((record) => isValidDate(record.date))) {
+    grouped.set(row.service, [...(grouped.get(row.service) ?? []), row]);
+  }
   return [...grouped.entries()].map(([service, rows]) => {
     const totals = sumTotals(rows);
     const latency = rows.filter((row) => row.p95_ms !== null).map((row) => row.p95_ms!);
@@ -55,7 +59,7 @@ export function getServiceRows(records: SourceRecord[]) {
 
 export function getDailyTrend(records: SourceRecord[], dates: string[], service?: string) {
   const selected = service ? records.filter((row) => row.service === service) : records;
-  return dates.map((date) => {
+  return dates.filter(isValidDate).map((date) => {
     const rows = selected.filter((row) => row.date === date);
     if (!rows.length) return { date, requests: null, errors: null, errorRate: null, costUsd: null, p95Ms: null, recordCount: 0 };
     const totals = sumTotals(rows);
@@ -71,32 +75,42 @@ export function getDailyTrend(records: SourceRecord[], dates: string[], service?
 }
 
 export function getInsights(records: SourceRecord[], service?: string) {
-  const focus = service ? records.filter((row) => row.service === service) : records.filter((row) => row.service === 'search');
+  const focus = (service ? records.filter((row) => row.service === service) : records.filter((row) => row.service === 'search'))
+    .filter((row) => isValidDate(row.date));
   const target = service ?? 'search';
-  const availableDates = [...new Set(focus.map((row) => row.date))].sort();
+  const daily = new Map<string, { errors: number; p95Ms: number | null }>();
+  for (const row of focus) {
+    const totals = daily.get(row.date) ?? { errors: 0, p95Ms: null };
+    totals.errors += row.errors;
+    if (row.p95_ms !== null) totals.p95Ms = totals.p95Ms === null ? row.p95_ms : Math.max(totals.p95Ms, row.p95_ms);
+    daily.set(row.date, totals);
+  }
+  const availableDates = [...daily.keys()].sort();
   if (!availableDates.length) return [];
   const firstWindow = new Set(availableDates.slice(0, 7));
   const lastWindow = new Set(availableDates.slice(-7));
-  const avg = (rows: SourceRecord[], getter: (row: SourceRecord) => number | null) => {
-    const values = rows.map(getter).filter((value): value is number => value !== null);
+  const averageDaily = (window: Set<string>, getter: (day: { errors: number; p95Ms: number | null }) => number | null) => {
+    const values = [...window].map((date) => getter(daily.get(date)!)).filter((value): value is number => value !== null);
     return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
   };
-  const early = focus.filter((row) => firstWindow.has(row.date));
-  const recent = focus.filter((row) => lastWindow.has(row.date));
-  const errorsEarly = avg(early, (row) => row.errors);
-  const errorsRecent = avg(recent, (row) => row.errors);
-  const p95Early = avg(early, (row) => row.p95_ms);
-  const p95Recent = avg(recent, (row) => row.p95_ms);
+  const errorsEarly = averageDaily(firstWindow, (day) => day.errors);
+  const errorsRecent = averageDaily(lastWindow, (day) => day.errors);
+  const p95Early = averageDaily(firstWindow, (day) => day.p95Ms);
+  const p95Recent = averageDaily(lastWindow, (day) => day.p95Ms);
   if (errorsEarly === null || errorsRecent === null) return [];
-  const errorMultiple = errorsEarly ? errorsRecent / errorsEarly : null;
-  const latencyMultiple = p95Early && p95Recent ? p95Recent / p95Early : null;
+  const errorMultiple = errorsEarly === 0 ? null : errorsRecent / errorsEarly;
+  const errorChange = errorMultiple === null ? 'n/a (zero baseline)' : `${errorMultiple.toFixed(1)}×`;
+  const latencyChange = p95Early === null || p95Recent === null
+    ? 'unavailable (no non-null daily p95 values)'
+    : p95Early === 0 ? 'n/a (zero baseline)' : `${(p95Recent / p95Early).toFixed(1)}×`;
   const latest = focus.filter((row) => row.date === availableDates.at(-1));
+  const latestP95Values = latest.flatMap((row) => row.p95_ms === null ? [] : [row.p95_ms]);
   return [{
-    id: `${target}-trend`, service: target, severity: errorMultiple !== null && errorMultiple >= 2 ? 'critical' : 'warning',
+    id: `${target}-trend`, service: target, severity: errorMultiple !== null ? (errorMultiple >= 2 ? 'critical' : 'warning') : (errorsRecent > 0 ? 'critical' : 'warning'),
     title: `${target} error and latency trend`,
-    detail: `${target} errors averaged ${Math.round(errorsEarly).toLocaleString()}/day in the first 7 observed dates and ${Math.round(errorsRecent).toLocaleString()}/day in the last 7 (${errorMultiple?.toFixed(1)}×). Average p95 moved from ${Math.round(p95Early ?? 0)} ms to ${Math.round(p95Recent ?? 0)} ms${latencyMultiple ? ` (${latencyMultiple.toFixed(1)}×)` : ''}.`,
+    detail: `${target} errors averaged ${Math.round(errorsEarly).toLocaleString()}/day in the first 7 observed dates and ${Math.round(errorsRecent).toLocaleString()}/day in the last 7 (${errorChange}). Daily max p95 moved from ${p95Early === null ? 'unavailable' : `${Math.round(p95Early)} ms`} to ${p95Recent === null ? 'unavailable' : `${Math.round(p95Recent)} ms`} (${latencyChange}).`,
     latestDate: availableDates.at(-1),
     latestErrors: latest.reduce((sum, row) => sum + row.errors, 0),
-    latestP95Ms: Math.max(...latest.flatMap((row) => row.p95_ms === null ? [] : [row.p95_ms]), 0) || null,
+    latestP95Ms: latestP95Values.length ? Math.max(...latestP95Values) : null,
   }];
 }

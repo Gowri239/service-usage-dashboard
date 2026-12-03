@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useReducer, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Area, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { usageApi } from './api/usage';
-import type { Insight, QualityIssue, ServiceRow, Summary, TrendPoint } from './types';
+import { dashboardForSelection, dashboardReducer, initialDashboardState } from './dashboardState';
+import type { QualityIssue } from './types';
 
 const number = new Intl.NumberFormat('en-US');
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
-const percent = (value: number | null) => value === null ? '—' : `${(value * 100).toFixed(2)}%`;
+const percent = (value: number | null) => value === null ? '\u2014' : `${(value * 100).toFixed(2)}%`;
 const dateLabel = (value: string) => new Date(`${value}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
 type IconName = 'activity' | 'shield' | 'clock' | 'dollar' | 'calendar' | 'warning' | 'duplicate' | 'tag' | 'latency' | 'check';
@@ -52,7 +53,7 @@ const issueIcons: Record<string, IconName> = {
 function calculationImpact(issue: QualityIssue): string {
   switch (issue.type) {
     case 'duplicate': return 'Included in recorded totals. Adjusted totals count the exact duplicate once; the issue description shows the extra contribution.';
-    case 'service-name': return 'Included in all-service totals and reported under this exact raw label. It is not merged into another service’s totals.';
+    case 'service-name': return 'Included in all-service totals and reported under this exact raw label. It is not merged into another service totals.';
     case 'null-latency': return 'Excluded from highest-p95 calculations because the latency is unknown. Requests, errors and cost are unaffected.';
     case 'negative-cost': return 'Included in recorded cost. Excluded from validated cost; request and error totals are unaffected.';
     case 'invalid-record': return 'The row is retained. Its flagged value can affect raw totals; review it before relying on affected metrics.';
@@ -88,7 +89,7 @@ function QualityPanel({ issues }: { issues: QualityIssue[] }) {
       {issues.map((issue) => <details className={`issue-item ${issue.severity === 'error' ? 'issue-error' : ''}`} key={`${issue.type}-${issue.sourceRecords.join('-')}`}>
         <summary>
           <span className="issue-indicator"><Icon name={issue.severity === 'error' ? 'warning' : issueIcons[issue.type]} size={17} /></span>
-          <span className="issue-summary-text"><strong>{issueLabels[issue.type] ?? issue.type}</strong><small>{issue.date ?? 'Source validation'}{issue.service ? ` · ${issue.service}` : ''}</small></span>
+          <span className="issue-summary-text"><strong>{issueLabels[issue.type] ?? issue.type}</strong><small>{issue.date ?? 'Source validation'}{issue.service ? ` \u00b7 ${issue.service}` : ''}</small></span>
           <span className="issue-ref-count">Record{issue.sourceRecords.length === 1 ? '' : 's'} {issue.sourceRecords.join(', ')}</span>
           <span className="issue-expand" aria-hidden="true">+</span>
         </summary>
@@ -107,39 +108,41 @@ function App() {
   const [services, setServices] = useState<string[]>([]);
   const [dateRange, setDateRange] = useState<string[]>([]);
   const [selectedService, setSelectedService] = useState('');
-  const [summary, setSummary] = useState<Summary | null>(null);
-  const [trend, setTrend] = useState<TrendPoint[]>([]);
-  const [rows, setRows] = useState<ServiceRow[]>([]);
+  const [dashboard, dispatchDashboard] = useReducer(dashboardReducer, initialDashboardState);
   const [issues, setIssues] = useState<QualityIssue[]>([]);
-  const [insights, setInsights] = useState<Insight[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [metadataError, setMetadataError] = useState('');
 
   useEffect(() => {
     usageApi.records().then((response) => { setServices(response.services); setDateRange(response.dateRange); })
-      .catch((reason: Error) => setError(reason.message));
+      .catch((reason: Error) => setMetadataError(reason.message));
     usageApi.quality().then((response) => setIssues(response.issues))
-      .catch((reason: Error) => setError(reason.message));
+      .catch((reason: Error) => setMetadataError(reason.message));
   }, []);
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError('');
+    dispatchDashboard({ type: 'loading', service: selectedService });
     Promise.all([
       usageApi.summary(selectedService), usageApi.trends(selectedService),
       usageApi.services(selectedService), usageApi.insights(selectedService),
     ]).then(([summaryResult, trendResult, serviceResult, insightResult]) => {
       if (!active) return;
-      setSummary(summaryResult); setTrend(trendResult.data);
-      setRows(serviceResult.data); setInsights(insightResult.insights); setLoading(false);
-    }).catch((reason: Error) => { if (active) { setError(reason.message); setLoading(false); } });
+      dispatchDashboard({
+        type: 'success', service: selectedService,
+        data: { summary: summaryResult, trend: trendResult.data, rows: serviceResult.data, insights: insightResult.insights },
+      });
+    }).catch((reason: Error) => {
+      if (active) dispatchDashboard({ type: 'failure', service: selectedService, error: reason.message });
+    });
     return () => { active = false; };
   }, [selectedService]);
 
-  const rangeLabel = dateRange.length ? `${dateLabel(dateRange[0])} — ${dateLabel(dateRange[1])}, ${dateRange[0].slice(0, 4)}` : 'Loading dates…';
+  const currentDashboard = dashboardForSelection(dashboard, selectedService);
+  const { summary, trend, rows, insights, status, error } = currentDashboard;
+  const currentError = error ?? metadataError;
+  const rangeLabel = dateRange.length ? `${dateLabel(dateRange[0])} \u2014 ${dateLabel(dateRange[1])}, ${dateRange[0].slice(0, 4)}` : 'Loading dates\u2026';
   const title = selectedService || 'All services';
-  const pointCount = trend.filter((point) => point.recordCount > 0).length;
+  const pointCount = status === 'ready' ? trend.filter((point) => point.recordCount > 0).length : 0;
 
   return <main className="app-shell">
     <div className="dashboard-shell">
@@ -155,29 +158,29 @@ function App() {
         <div className="intro-copy-wrap"><p className="eyebrow">OPERATIONS / SERVICE HEALTH</p><h1>Service Health Overview</h1><p className="intro-copy">Monitor usage, reliability and operational performance across your services.</p></div>
         <div className="filter-wrap"><label htmlFor="service-filter">VIEW SERVICE</label><div className="filter-control"><select id="service-filter" value={selectedService} onChange={(event) => setSelectedService(event.target.value)}>
           <option value="">All services</option>{services.map((service) => <option key={service} value={service}>{service}</option>)}
-        </select><span className="select-chevron">⌄</span></div></div>
+        </select><span className="select-chevron">{'\u2304'}</span></div></div>
       </section>
 
       <div className="summary-strip"><span className="summary-calendar"><Icon name="calendar" size={17} /></span><span className="summary-caption">REPORTING PERIOD</span><strong>{rangeLabel}</strong><span className="summary-separator" /><span className="summary-observations">{number.format(pointCount)} daily observations{selectedService ? ` for ${selectedService}` : ''}</span><span className="summary-status"><i />Data available</span></div>
 
-      {error && <div className="error-banner" role="alert"><Icon name="warning" size={18} />Could not load dashboard data: {error}. Check that the API is running.</div>}
-      {loading && <div className="loading-banner" role="status">Updating {title}…</div>}
+      {currentError && <div className="error-banner" role="alert"><Icon name="warning" size={18} />Could not load dashboard data: {currentError}. Check that the API is running.</div>}
+      {status === 'loading' && <div className="loading-banner" role="status">Updating {title}{'\u2026'}</div>}
 
       <section className="kpi-grid" aria-label="Key performance indicators">
-        <KpiCard icon="activity" label="TOTAL REQUESTS" value={summary ? number.format(summary.raw.requests) : '—'} detail={`Recorded requests · ${rangeLabel}`} tone="kpi-blue" />
-        <KpiCard icon="shield" label={selectedService ? 'SERVICE ERROR RATE' : 'OVERALL ERROR RATE'} value={summary ? percent(summary.raw.errorRate) : '—'} detail={summary ? `${number.format(summary.raw.errors)} of ${number.format(summary.raw.requests)} requests · ${rangeLabel}` : 'Recorded errors divided by requests'} tone="kpi-red" />
-        <KpiCard icon="clock" label="HIGHEST P95 LATENCY" value={summary?.highestP95 ? `${number.format(summary.highestP95.value)} ms` : '—'} detail={summary?.highestP95 ? `${summary.highestP95.service} · ${summary.highestP95.date} · highest in period` : `No latency readings · ${rangeLabel}`} tone="kpi-violet" />
+        <KpiCard icon="activity" label="TOTAL REQUESTS" value={summary ? number.format(summary.raw.requests) : '\u2014'} detail={summary ? `Recorded requests \u00b7 ${rangeLabel}` : 'Waiting for current service data'} tone="kpi-blue" />
+        <KpiCard icon="shield" label={selectedService ? 'SERVICE ERROR RATE' : 'OVERALL ERROR RATE'} value={summary ? percent(summary.raw.errorRate) : '\u2014'} detail={summary ? `${number.format(summary.raw.errors)} of ${number.format(summary.raw.requests)} requests \u00b7 ${rangeLabel}` : 'Recorded errors divided by requests'} tone="kpi-red" />
+        <KpiCard icon="clock" label="HIGHEST P95 LATENCY" value={summary?.highestP95 ? `${number.format(summary.highestP95.value)} ms` : '\u2014'} detail={summary?.highestP95 ? `${summary.highestP95.service} \u00b7 ${summary.highestP95.date} \u00b7 highest in period` : `No latency readings \u00b7 ${rangeLabel}`} tone="kpi-violet" />
       </section>
 
       <section className="cost-context" aria-label="Cost totals">
-        <div className="cost-item"><span className="cost-icon"><Icon name="dollar" size={18} /></span><span className="cost-label">Recorded cost</span><strong>{summary ? currency.format(summary.raw.costUsd) : '—'}</strong><small>Includes duplicates and negative values</small></div>
+        <div className="cost-item"><span className="cost-icon"><Icon name="dollar" size={18} /></span><span className="cost-label">Recorded cost</span><strong>{summary ? currency.format(summary.raw.costUsd) : '\u2014'}</strong><small>Includes duplicates and negative values</small></div>
         <span className="cost-divider" />
-        <div className="cost-item"><span className="cost-icon validated"><Icon name="check" size={18} /></span><span className="cost-label">Validated cost</span><strong>{summary ? currency.format(summary.validatedCostUsd) : '—'}</strong><small>Excludes negative-cost rows; duplicates retained</small></div>
+        <div className="cost-item"><span className="cost-icon validated"><Icon name="check" size={18} /></span><span className="cost-label">Validated cost</span><strong>{summary ? currency.format(summary.validatedCostUsd) : '\u2014'}</strong><small>Excludes negative-cost rows; duplicates retained</small></div>
       </section>
 
       <section className="content-grid">
         <section className="panel chart-panel">
-          <div className="section-heading chart-heading"><div><p className="eyebrow">DAILY ACTIVITY</p><h2>Usage trend</h2><p className="section-description">Request volume and errors over time · {title}</p></div><div className="chart-legend"><span><i className="legend-request" />Requests</span><span><i className="legend-error" />Errors</span></div></div>
+          <div className="section-heading chart-heading"><div><p className="eyebrow">DAILY ACTIVITY</p><h2>Usage trend</h2><p className="section-description">Request volume and errors over time \u00b7 {title}</p></div><div className="chart-legend"><span><i className="legend-request" />Requests</span><span><i className="legend-error" />Errors</span></div></div>
           <div className="chart-wrap">
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={trend} margin={{ top: 12, right: 8, bottom: 2, left: 0 }}>
@@ -200,7 +203,7 @@ function App() {
           {insights.length ? insights.map((insight) => <div className={`insight-card ${insight.severity}`} key={insight.id}>
             <div className="insight-status"><span className="status-pulse" />{insight.severity === 'critical' ? 'PRIORITY ALERT' : 'TREND TO WATCH'}</div>
             <h3>{insight.title}</h3><p>{insight.detail}</p>
-            <div className="insight-stats"><div><small>Latest errors</small><strong>{number.format(insight.latestErrors)}</strong></div><div><small>Latest p95</small><strong>{insight.latestP95Ms ? `${number.format(insight.latestP95Ms)} ms` : '—'}</strong></div><div><small>Latest date</small><strong>{dateLabel(insight.latestDate)}</strong></div></div>
+            <div className="insight-stats"><div><small>Latest errors</small><strong>{number.format(insight.latestErrors)}</strong></div><div><small>Latest p95</small><strong>{insight.latestP95Ms !== null ? `${number.format(insight.latestP95Ms)} ms` : '\u2014'}</strong></div><div><small>Latest date</small><strong>{dateLabel(insight.latestDate)}</strong></div></div>
           </div>) : <div className="empty-insight"><span><Icon name="check" size={20} /></span><p>No trend insight available for this selection.</p></div>}
           <p className="insight-footnote">Compared across the first and last seven observed dates. Investigate before drawing conclusions about cause.</p>
         </section>
@@ -215,7 +218,7 @@ function App() {
       </section>
 
       <QualityPanel issues={issues} />
-      <footer className="footer"><span>Service Usage · Operations dashboard</span><span>Read-only source data · No values are silently corrected</span></footer>
+      <footer className="footer"><span>Service Usage \u00b7 Operations dashboard</span><span>Read-only source data \u00b7 No values are silently corrected</span></footer>
     </div>
   </main>;
 }

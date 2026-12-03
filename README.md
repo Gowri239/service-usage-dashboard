@@ -32,28 +32,41 @@ The original `service-usage.json` file is maintained as a read-only source of tr
 
 ```text
 service-usage-dashboard/
+├── .gitignore
+├── package.json
+├── package-lock.json
+├── README.md
+├── service-usage.json
 ├── client/
+│   ├── package.json
+│   ├── index.html
+│   ├── tsconfig.json
+│   ├── vite.config.ts
 │   └── src/
-│       ├── api/
-│       ├── components/
+│       ├── api/usage.ts
 │       ├── App.tsx
+│       ├── dashboardState.ts
+│       ├── dashboardState.test.ts
 │       ├── main.tsx
-│       └── types.ts
+│       ├── style.css
+│       ├── types.ts
+│       └── vite-env.d.ts
 ├── server/
+│   ├── package.json
+│   ├── tsconfig.json
 │   └── src/
-│       ├── data/
-│       ├── routes/
-│       ├── services/
+│       ├── data/loadUsage.ts
+│       ├── routes/usage.ts
+│       ├── routes/usage.test.ts
+│       ├── services/processUsage.ts
+│       ├── services/processUsage.test.ts
+│       ├── services/summarizeUsage.ts
 │       ├── index.ts
 │       └── types.ts
-├── service-usage.json
-├── package.json
-├── README.md
-└── .gitignore
 ```
 
-- `client/` – React frontend and dashboard components.
-- `server/` – Express API, data loading, processing, and tests.
+- `client/` – React frontend, dashboard state handling, and client tests.
+- `server/` – Express API, read-only data loading, calculations, and server tests.
 - `service-usage.json` – Original read-only dataset.
 
 ## Getting Started
@@ -94,6 +107,18 @@ Open the Vite URL displayed in the terminal, normally:
 The root development script starts both applications. Vite proxies `/api` requests to the Express server running on port 3001.
 
 The backend reads `service-usage.json` directly from the project root.
+
+## Production deployment
+
+Build both applications with:
+
+```bash
+npm run build
+```
+
+The client build contains static files in `client/dist`; the compiled Express API is in `server/dist`. The API also needs access to the root `service-usage.json` file at runtime.
+
+The client calls the API using relative `/api/...` paths. Vite's proxy to port 3001 is for local development only. In production, serve the client and API on the same origin and configure the hosting platform or web server to route `/api` requests to the Node API. The repository does not include production reverse-proxy configuration or Express static-file hosting. If the client and API are deployed on separate domains, the client would first need an API base URL setting and the API would need matching CORS configuration; separate-domain deployment is not configured out of the box.
 
 ## Available Commands
 
@@ -149,10 +174,11 @@ The dataset contains imperfect records. The application identifies and handles t
 | Missing p95 latency               | Null values remain unknown and are excluded from latency maxima                  |
 | Negative costs                    | Preserved in recorded totals and excluded from separately labeled validated cost |
 | Missing service/date combinations | Represented as missing data, not zero usage                                      |
+| Invalid calendar dates            | Retained in source data and warnings; excluded from summaries and date aggregates |
 
 ### Calculation Policies
 
-- **Raw totals:** Include every source record, including duplicate records and negative costs.
+- **Raw totals:** Include every record with a valid calendar date, including duplicate records and negative costs. Rows with invalid calendar dates remain available in the source records and quality warnings but are excluded from summaries and service aggregates.
 - **Adjusted totals:** Count each exact duplicate record once. Original records remain available.
 - **Validated cost:** Excludes negative-cost records and is displayed separately from recorded cost.
 - **Error rate:** Calculated as aggregate errors divided by aggregate requests.

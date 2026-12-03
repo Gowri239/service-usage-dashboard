@@ -1,5 +1,5 @@
 import type { QualityIssue, SourceRecord } from '../types.js';
-import { validateRecords } from '../data/loadUsage.js';
+import { isValidDate, validateRecords } from '../data/loadUsage.js';
 
 const keyOf = (record: SourceRecord) => JSON.stringify([
   record.date, record.service, record.region, record.requests, record.errors, record.p95_ms, record.cost_usd,
@@ -66,7 +66,7 @@ export function findQualityIssues(records: SourceRecord[]): QualityIssue[] {
 }
 
 export function getDateRange(records: SourceRecord[]): string[] {
-  const dates = records.map((record) => record.date).filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date));
+  const dates = records.map((record) => record.date).filter(isValidDate);
   if (!dates.length) return [];
   const sorted = [...new Set(dates)].sort();
   const start = new Date(`${sorted[0]}T00:00:00Z`);
